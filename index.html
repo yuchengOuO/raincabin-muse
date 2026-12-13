@@ -67,7 +67,7 @@
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var conn = null, peer = null, watch = 0, hostName = '房主', shownActions = '';
+  var conn = null, peer = null, watch = 0, direct = 0, hostName = '房主', shownActions = '';
   var params = new URLSearchParams(location.search);
   $('code').value = (params.get('room') || '').toUpperCase();
   if (params.get('name')) $('name').value = params.get('name');
@@ -83,7 +83,14 @@
 
   function enable(on) { ['say', 'send', 'look'].forEach(function (id) { $(id).disabled = !on; }); }
 
-  function send(obj) { if (conn && conn.open) conn.send(JSON.stringify(obj)); }
+  // two ways in: straight to the host's browser (WebRTC), or, where WebRTC is not available, through the
+  // PeerJS server's WebSocket (inside the CANDIDATE messages it forwards anyway; the game does the same)
+  var relay = false, hostId = '', inside = false, pinger = 0;
+  function send(obj) {
+    var text = JSON.stringify(obj);
+    if (relay) { if (peer && peer.socket && !peer.disconnected) peer.socket.send({ type: 'CANDIDATE', payload: { candidate: { candidate: '', sdpMid: '0', sdpMLineIndex: 0 }, type: 'data', connectionId: 'dc_rcrelay', rc: text }, dst: hostId }); }
+    else if (conn && conn.open) conn.send(text);
+  }
 
   // the buttons stay put unless the list itself changes (a click should not land on a button that was just replaced)
   function showActions(list) {
@@ -109,55 +116,85 @@
     }
     else if (m.t === 'say') { log('host', m.from || hostName, m.text); }
     else if (m.t === 'event') { log('', '', '（' + m.text + '）'); }
+    else if (m.t === 'bye') { gone(); }
     else if (m.t === 'full') { status('房間裡已經有人了。', 'bad'); }
+  }
+
+  function arrived(how) {
+    if (inside) return;
+    inside = true; clearTimeout(watch);
+    status('已經在樹屋裡了。' + how, 'ok'); enable(true);
+    $('join').style.display = 'none';
+    log('', '', '（你進到樹屋裡了）');
+  }
+  function gone() {
+    inside = false; clearInterval(pinger);
+    status('連線中斷了。可以重新整理這一頁再進去一次。', 'bad'); enable(false); $('join').style.display = '';
+  }
+
+  function useRelay(why) {
+    if (relay) return;
+    relay = true;
+    if (conn) { try { conn.close(); } catch (e) {} conn = null; }
+    status('連線中…（直連不通：' + why + '，改走中繼）');
+    send({ t: 'hello', name: $('name').value.trim() || '汐音' });
+    clearInterval(pinger);
+    pinger = setInterval(function () { send({ t: 'ping' }); }, 10000);
   }
 
   function join() {
     var code = $('code').value.trim().toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) { status('房間代碼是 6 個英文字母或數字。', 'bad'); return; }
     if (!window.Peer) { status('連線元件載入失敗，請確認網路後重新整理。', 'bad'); return; }
-    if (!window.RTCPeerConnection) { status('連不上：這個瀏覽器不支援或關閉了 WebRTC（瀏覽器之間直接連線的功能），所以進不了房間。', 'bad'); return; }
     if (peer) { try { peer.destroy(); } catch (e) {} }
-    clearTimeout(watch);
-    // what got how far, so that a connection that never opens says why instead of waiting forever
-    var stage = 1, ice = '', kinds = {};
-    status('連線中…（1/3 連到連線伺服器）');
+    clearTimeout(watch); clearTimeout(direct); clearInterval(pinger);
+    relay = false; inside = false; conn = null; hostId = 'raincabin-' + code;
+    var stage = 1;
+    status('連線中…（1/2 連到連線伺服器）');
+    // a connection that never opens says why instead of waiting forever
     watch = setTimeout(function () {
-      if (conn && conn.open) return;
-      var k = Object.keys(kinds).join('、') || '沒有';
-      if (stage === 1) status('連不上（第 1 步）：連不到連線伺服器 0.peerjs.com。可能是網路擋住了 WebSocket。', 'bad');
-      else status('連不上（第 2 步）：找到房間了，但兩個瀏覽器之間的連線打不通。'
-        + '連線狀態：' + (ice || '沒有開始') + '；找到的網路路徑：' + k + '。'
-        + (kinds.relay ? '' : '（沒有 relay：連中繼伺服器也被擋了，所在的網路大概只允許一般網頁連線。）'), 'bad');
-    }, 25000);
+      if (inside) return;
+      if (stage === 1) status('連不上：連不到連線伺服器 0.peerjs.com。可能是網路擋住了 WebSocket。', 'bad');
+      else status('連不上：連到連線伺服器了，但房間沒有回應。房主的遊戲分頁還開著嗎？房間代碼對嗎？', 'bad');
+    }, 30000);
     peer = new Peer();
-    peer.on('open', function () {
-      stage = 2; status('連線中…（2/3 找到連線伺服器，正在連到房間）');
-      conn = peer.connect('raincabin-' + code, { reliable: true });
-      var pc = conn.peerConnection;
-      if (pc) {
-        pc.addEventListener('icecandidate', function (e) { if (e.candidate && e.candidate.type) kinds[e.candidate.type] = 1; });
-        pc.addEventListener('iceconnectionstatechange', function () {
-          ice = pc.iceConnectionState;
-          if (!(conn && conn.open)) status('連線中…（3/3 打通兩邊的連線：' + ice + '）');
-        });
+    // relayed messages from the host
+    var handle = peer._handleMessage;
+    peer._handleMessage = function (m) {
+      if (m && m.type === 'CANDIDATE' && m.payload && typeof m.payload.rc === 'string') {
+        if (relay && m.src === hostId) { arrived('（經由中繼）'); onData(m.payload.rc); }
+        return;
       }
-      conn.on('open', function () {
-        clearTimeout(watch);
-        status('已經在樹屋裡了。', 'ok'); enable(true);
-        $('join').style.display = 'none';
+      return handle.call(this, m);
+    };
+    peer.on('disconnected', function () { if (!peer.destroyed) peer.reconnect(); });
+    peer.on('open', function () {
+      stage = 2;
+      if (!window.RTCPeerConnection) { useRelay('這個瀏覽器沒有 WebRTC'); return; }
+      status('連線中…（2/2 連到房間）');
+      conn = peer.connect(hostId, { reliable: true });
+      var c = conn;
+      direct = setTimeout(function () { if (!c.open) useRelay('8 秒沒打通'); }, 8000);
+      c.on('open', function () {
+        if (relay) { try { c.close(); } catch (e) {} return; }
+        clearTimeout(direct);
         send({ t: 'hello', name: $('name').value.trim() || '汐音' });
-        log('', '', '（你進到樹屋裡了）');
+        arrived('');
       });
-      conn.on('data', onData);
-      conn.on('close', function () { status('連線中斷了。可以重新整理這一頁再進去一次。', 'bad'); enable(false); $('join').style.display = ''; });
+      c.on('data', function (d) { if (!relay) onData(d); });
+      c.on('close', function () { if (!relay && conn === c) gone(); });
+      c.on('error', function () { if (!c.open) useRelay('連線出錯'); });
     });
     peer.on('error', function (e) {
       var t = e && e.type;
-      clearTimeout(watch);
+      if (t === 'webrtc' || t === 'browser-incompatible') { useRelay(t); return; }
+      if (inside && t === 'peer-unavailable') { gone(); return; }
+      clearTimeout(watch); clearTimeout(direct);
       status(t === 'peer-unavailable' ? '找不到這個房間：代碼對嗎？房主開著房間嗎？' : '連線失敗（' + (t || e) + '）', 'bad');
     });
   }
+
+  window.addEventListener('pagehide', function () { if (relay) send({ t: 'bye' }); });
 
   function say() {
     var t = $('say').value.trim(); if (!t) return;
