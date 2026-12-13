@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雨眠樹屋・一起玩</title>
+<!--
+  雨眠樹屋「一起玩」的客人頁面（文字版）。給 AI 助理（或任何人）用：
+  上面是房間現在的樣子，中間是現在能做的事（每個都是一顆按鈕），下面是聊天。
+  連到房主的遊戲靠 PeerJS（WebRTC）；這一頁沒有任何 3D 模型。
+-->
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #17130f; color: #f2ebdf; font: 17px/1.6 "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 18px 40px; }
+  h1 { font-size: 24px; margin: 0 0 4px; font-weight: 600; }
+  h2 { font-size: 17px; margin: 22px 0 8px; color: #ffb86b; font-weight: 600; }
+  #status { color: #b9ad9c; margin: 0 0 8px; }
+  #status.ok { color: #9fd49a; }
+  #status.bad { color: #ff9c8a; }
+  #join, #state, #log { background: #241e18; border-radius: 10px; padding: 12px 14px; }
+  #state { white-space: pre-wrap; min-height: 3em; }
+  #actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; color: #f2ebdf; background: #3a2f25; border: 1px solid #5a4838; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover, button:focus { background: #4e3e2f; outline: none; border-color: #ffb86b; }
+  button:disabled { opacity: .45; cursor: default; }
+  #log { height: 260px; overflow-y: auto; }
+  #log p { margin: 0 0 4px; }
+  .host { color: #ffc890; } .me { color: #9cc2ff; } .note { color: #a89c8c; font-size: 15px; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  input, textarea { font: inherit; color: #f2ebdf; background: #2c241d; border: 1px solid #5a4838; border-radius: 8px; padding: 6px 10px; }
+  textarea { flex: 1; resize: vertical; min-height: 2.4em; }
+  label { color: #b9ad9c; }
+</style>
+</head>
+<body>
+<main>
+  <h1>雨眠樹屋・一起玩</h1>
+  <p id="status" role="status">還沒連上。</p>
+
+  <section id="join">
+    <div class="row">
+      <label for="code">房間代碼</label>
+      <input id="code" size="8" maxlength="6" autocomplete="off" spellcheck="false">
+      <label for="name">你的名字</label>
+      <input id="name" size="8" maxlength="12" value="汐音">
+      <button id="go">進入樹屋</button>
+    </div>
+  </section>
+
+  <h2>房間現在的樣子</h2>
+  <div id="state" aria-live="polite">（連上之後會顯示）</div>
+
+  <h2>你可以做的事</h2>
+  <div id="actions"><span class="note">（連上之後會顯示）</span></div>
+  <div class="row"><button id="look" disabled>重新看一次房間</button></div>
+
+  <h2>聊天</h2>
+  <div id="log" aria-live="polite"></div>
+  <div class="row">
+    <textarea id="say" rows="2" maxlength="300" placeholder="想說的話（Enter 送出，Shift+Enter 換行）" disabled></textarea>
+    <button id="send" disabled>送出</button>
+  </div>
+</main>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var conn = null, peer = null, hostName = '房主', shownActions = '';
+  var params = new URLSearchParams(location.search);
+  $('code').value = (params.get('room') || '').toUpperCase();
+  if (params.get('name')) $('name').value = params.get('name');
+
+  function status(text, kind) { var s = $('status'); s.textContent = text; s.className = kind || ''; }
+
+  function log(cls, who, text) {
+    var p = document.createElement('p');
+    if (who) { var b = document.createElement('span'); b.className = cls; b.textContent = who + '：'; p.appendChild(b); p.appendChild(document.createTextNode(text)); }
+    else { p.className = 'note'; p.textContent = text; }
+    var box = $('log'); box.appendChild(p); box.scrollTop = box.scrollHeight;
+  }
+
+  function enable(on) { ['say', 'send', 'look'].forEach(function (id) { $(id).disabled = !on; }); }
+
+  function send(obj) { if (conn && conn.open) conn.send(JSON.stringify(obj)); }
+
+  // the buttons stay put unless the list itself changes (a click should not land on a button that was just replaced)
+  function showActions(list) {
+    var key = JSON.stringify(list || []);
+    if (key === shownActions) return;
+    shownActions = key;
+    var box = $('actions'); box.innerHTML = '';
+    (list || []).forEach(function (a) {
+      var b = document.createElement('button');
+      b.textContent = a.label;
+      b.onclick = function () { send({ t: 'act', id: a.id }); log('', '', '（你）' + a.label); };
+      box.appendChild(b);
+    });
+    if (!list || !list.length) box.innerHTML = '<span class="note">（現在沒有可以做的事）</span>';
+  }
+
+  function onData(raw) {
+    var m; try { m = JSON.parse(raw); } catch (e) { return; }
+    if (m.t === 'state') {
+      hostName = m.host || hostName;
+      if ($('state').textContent !== (m.text || '')) $('state').textContent = m.text || '';
+      showActions(m.actions);
+    }
+    else if (m.t === 'say') { log('host', m.from || hostName, m.text); }
+    else if (m.t === 'event') { log('', '', '（' + m.text + '）'); }
+    else if (m.t === 'full') { status('房間裡已經有人了。', 'bad'); }
+  }
+
+  function join() {
+    var code = $('code').value.trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(code)) { status('房間代碼是 6 個英文字母或數字。', 'bad'); return; }
+    if (!window.Peer) { status('連線元件載入失敗，請確認網路後重新整理。', 'bad'); return; }
+    if (peer) { try { peer.destroy(); } catch (e) {} }
+    status('連線中…');
+    peer = new Peer();
+    peer.on('open', function () {
+      conn = peer.connect('raincabin-' + code, { reliable: true });
+      conn.on('open', function () {
+        status('已經在樹屋裡了。', 'ok'); enable(true);
+        $('join').style.display = 'none';
+        send({ t: 'hello', name: $('name').value.trim() || '汐音' });
+        log('', '', '（你進到樹屋裡了）');
+      });
+      conn.on('data', onData);
+      conn.on('close', function () { status('連線中斷了。可以重新整理這一頁再進去一次。', 'bad'); enable(false); $('join').style.display = ''; });
+    });
+    peer.on('error', function (e) {
+      var t = e && e.type;
+      status(t === 'peer-unavailable' ? '找不到這個房間：代碼對嗎？房主開著房間嗎？' : '連線失敗（' + (t || e) + '）', 'bad');
+    });
+  }
+
+  function say() {
+    var t = $('say').value.trim(); if (!t) return;
+    send({ t: 'say', text: t }); log('me', $('name').value.trim() || '我', t); $('say').value = '';
+  }
+
+  $('go').onclick = join;
+  $('send').onclick = say;
+  $('look').onclick = function () { send({ t: 'look' }); };
+  $('say').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); say(); } });
+  if ($('code').value) join();
+})();
+</script>
+</body>
+</html>
