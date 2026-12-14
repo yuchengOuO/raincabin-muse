@@ -65,6 +65,16 @@
   </div>
   <p class="note">按住就一直走；點一下走一步（往前約 75 公分、轉 45 度）。電腦上也可以用 W A S D 或方向鍵（游標不在輸入框裡的時候）。撞到東西會停住，樓梯可以走上閣樓。</p>
 
+  <h2>彈琴</h2>
+  <div class="row">
+    <textarea id="score" rows="3" maxlength="4000" placeholder="寫一段譜，按「彈」：例如 速度=90 1 1 5 5 | 6 6 5 - | 4 4 3 3 | 2 2 1 -" disabled></textarea>
+  </div>
+  <div class="row"><button id="play" disabled>彈</button><button id="stopplay" disabled>停</button></div>
+  <p class="note">會先走到鋼琴前坐下再彈。每個記號一拍，用空白隔開（| 和換行只是分小節）。
+    簡譜 1–7 是 Do–Si、0 休止；後面加 ' 高八度、, 低八度，前面加 # 升、b 降。也可以寫音名：C4（中央 C）、F#5、Bb3。
+    長短：後面加 _ 半拍、__ 四分之一拍、. 附點；單獨一個 - 把前一個音多拉一拍。和弦用 + 連起來：1+3+5。
+    設定：速度=90（每分鐘幾拍，預設 100）、1=D（換調）。最多 600 個音、3 分鐘。</p>
+
   <h2>聊天</h2>
   <div id="log" aria-live="polite"></div>
   <div class="row">
@@ -91,7 +101,7 @@
     var box = $('log'); box.appendChild(p); box.scrollTop = box.scrollHeight;
   }
 
-  function enable(on) { ['say', 'send', 'look', 'mf', 'mb', 'ml', 'mr'].forEach(function (id) { $(id).disabled = !on; }); if (!on) stopAll(); }
+  function enable(on) { ['say', 'send', 'look', 'mf', 'mb', 'ml', 'mr', 'score', 'play', 'stopplay'].forEach(function (id) { $(id).disabled = !on; }); if (!on) stopAll(); }
 
   // walking: while a button or key is held, "move" goes out every 150 ms (each good for half a second, so
   // she stops by herself if the connection drops); a single click (or Enter on the button) is one step
@@ -260,6 +270,12 @@
   $('go').onclick = join;
   $('send').onclick = say;
   $('look').onclick = function () { send({ t: 'look' }); };
+  $('play').onclick = function () {
+    var t = $('score').value.trim();
+    if (!t) return;
+    send({ t: 'play', text: t }); log('', '', '（你）彈琴：' + (t.length > 60 ? t.slice(0, 60) + '…' : t));
+  };
+  $('stopplay').onclick = function () { send({ t: 'play', text: '' }); };
   $('say').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); say(); } });
   if ($('code').value) join();
 })();
