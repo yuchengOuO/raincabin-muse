@@ -31,6 +31,9 @@
   input, textarea { font: inherit; color: #f2ebdf; background: #2c241d; border: 1px solid #5a4838; border-radius: 8px; padding: 6px 10px; }
   textarea { flex: 1; resize: vertical; min-height: 2.4em; }
   label { color: #b9ad9c; }
+  #pad { display: grid; grid-template-columns: repeat(3, 5.2em); gap: 6px; margin-top: 10px; user-select: none; -webkit-user-select: none; }
+  #pad button { padding: 8px 0; touch-action: none; }
+  #pad button.on { background: #6a5238; border-color: #ffb86b; }
 </style>
 </head>
 <body>
@@ -54,6 +57,13 @@
   <h2>你可以做的事</h2>
   <div id="actions"><span class="note">（連上之後會顯示）</span></div>
   <div class="row"><button id="look" disabled>重新看一次房間</button></div>
+
+  <h2>自己走動</h2>
+  <div id="pad" aria-label="走動">
+    <span></span><button id="mf" data-f="1" data-r="0" disabled>↑ 往前</button><span></span>
+    <button id="ml" data-f="0" data-r="-1" disabled>↶ 左轉</button><button id="mb" data-f="-1" data-r="0" disabled>↓ 往後</button><button id="mr" data-f="0" data-r="1" disabled>↷ 右轉</button>
+  </div>
+  <p class="note">按住就一直走；點一下走一步（往前約 75 公分、轉 45 度）。電腦上也可以用 W A S D 或方向鍵（游標不在輸入框裡的時候）。撞到東西會停住，樓梯可以走上閣樓。</p>
 
   <h2>聊天</h2>
   <div id="log" aria-live="polite"></div>
@@ -81,7 +91,53 @@
     var box = $('log'); box.appendChild(p); box.scrollTop = box.scrollHeight;
   }
 
-  function enable(on) { ['say', 'send', 'look'].forEach(function (id) { $(id).disabled = !on; }); }
+  function enable(on) { ['say', 'send', 'look', 'mf', 'mb', 'ml', 'mr'].forEach(function (id) { $(id).disabled = !on; }); if (!on) stopAll(); }
+
+  // walking: while a button or key is held, "move" goes out every 150 ms (each good for half a second, so
+  // she stops by herself if the connection drops); a single click (or Enter on the button) is one step
+  var held = {}, mover = 0, lastPress = 0;
+  function heldDir() {
+    var f = 0, r = 0;
+    for (var k in held) { f += held[k][0]; r += held[k][1]; }
+    return [Math.max(-1, Math.min(1, f)), Math.max(-1, Math.min(1, r))];
+  }
+  function pushMove() {
+    var d = heldDir();
+    send({ t: 'move', f: d[0], r: d[1], s: 0.5 });
+  }
+  function press(key, f, r) {
+    if (!inside || held[key]) return;
+    held[key] = [f, r]; lastPress = Date.now();
+    pushMove();
+    if (!mover) mover = setInterval(pushMove, 150);
+  }
+  function release(key) {
+    if (!held[key]) return;
+    delete held[key];
+    if (Object.keys(held).length) { pushMove(); return; }
+    clearInterval(mover); mover = 0;
+    send({ t: 'move', f: 0, r: 0, s: 0 });
+  }
+  function stopAll() { held = {}; clearInterval(mover); mover = 0; document.querySelectorAll('#pad button').forEach(function (b) { b.classList.remove('on'); }); }
+  document.querySelectorAll('#pad button').forEach(function (b) {
+    var f = +b.dataset.f, r = +b.dataset.r, key = 'b' + b.id;
+    b.addEventListener('pointerdown', function (e) { if (b.disabled) return; e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add('on'); press(key, f, r); });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (ev) { b.addEventListener(ev, function () { b.classList.remove('on'); release(key); }); });
+    b.addEventListener('click', function () {
+      if (Date.now() - lastPress < 800) return;   // the end of a press, already walked
+      // one step: 0.75 m forward (0.6 s), 0.55 m back, or 45 degrees (0.375 s at 120 a second)
+      send({ t: 'move', f: f, r: r, s: f !== 0 ? 0.6 : 0.375 });
+    });
+  });
+  var keyDirs = { w: [1, 0], arrowup: [1, 0], s: [-1, 0], arrowdown: [-1, 0], a: [0, -1], arrowleft: [0, -1], d: [0, 1], arrowright: [0, 1] };
+  function typing() { var a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'); }
+  document.addEventListener('keydown', function (e) {
+    var k = (e.key || '').toLowerCase(), d = keyDirs[k];
+    if (!d || typing() || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault(); press('k' + k, d[0], d[1]);
+  });
+  document.addEventListener('keyup', function (e) { release('k' + (e.key || '').toLowerCase()); });
+  window.addEventListener('blur', function () { if (Object.keys(held).length) { stopAll(); send({ t: 'move', f: 0, r: 0, s: 0 }); } });
 
   // two ways in: straight to the host's browser (WebRTC), or, where WebRTC is not available, through the
   // PeerJS server's WebSocket (inside the CANDIDATE messages it forwards anyway; the game does the same)
