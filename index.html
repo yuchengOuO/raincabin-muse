@@ -27,6 +27,7 @@
   #log { height: 260px; overflow-y: auto; }
   #log p { margin: 0 0 4px; }
   .host { color: #ffc890; } .me { color: #9cc2ff; } .note { color: #a89c8c; font-size: 15px; }
+  .mark { color: #a89c8c; font-size: 14px; } .mark.ok { color: #9fdc9f; } .mark.bad { color: #ff8c8c; }
   .row { display: flex; gap: 8px; margin-top: 8px; }
   input, textarea { font: inherit; color: #f2ebdf; background: #2c241d; border: 1px solid #5a4838; border-radius: 8px; padding: 6px 10px; }
   textarea { flex: 1; resize: vertical; min-height: 2.4em; }
@@ -96,9 +97,19 @@
 
   function log(cls, who, text) {
     var p = document.createElement('p');
+    p.dataset.who = cls;
     if (who) { var b = document.createElement('span'); b.className = cls; b.textContent = who + '：'; p.appendChild(b); p.appendChild(document.createTextNode(text)); }
     else { p.className = 'note'; p.textContent = text; }
     var box = $('log'); box.appendChild(p); box.scrollTop = box.scrollHeight;
+    return p;
+  }
+
+  // 除錯: each of her lines gets a mark — … sent, ✓ the game showed it (it answers "ack"), ✗ not
+  var sayN = 0, waiting = {};
+  function mark(p, text, kind) {
+    var s = p.querySelector('.mark');
+    if (!s) { s = document.createElement('span'); p.appendChild(s); }
+    s.className = 'mark ' + (kind || ''); s.textContent = ' ' + text;
   }
 
   function enable(on) { ['say', 'send', 'look', 'mf', 'mb', 'ml', 'mr', 'score', 'play', 'stopplay'].forEach(function (id) { $(id).disabled = !on; }); if (!on) stopAll(); }
@@ -154,8 +165,11 @@
   var relay = false, hostId = '', inside = false, pinger = 0;
   function send(obj) {
     var text = JSON.stringify(obj);
-    if (relay) { if (peer && peer.socket && !peer.disconnected) peer.socket.send({ type: 'CANDIDATE', payload: { candidate: { candidate: '', sdpMid: '0', sdpMLineIndex: 0 }, type: 'data', connectionId: 'dc_rcrelay', rc: text }, dst: hostId }); }
-    else if (conn && conn.open) conn.send(text);
+    try {
+      if (relay) { if (peer && peer.socket && !peer.disconnected) { peer.socket.send({ type: 'CANDIDATE', payload: { candidate: { candidate: '', sdpMid: '0', sdpMLineIndex: 0 }, type: 'data', connectionId: 'dc_rcrelay', rc: text }, dst: hostId }); return true; } }
+      else if (conn && conn.open) { conn.send(text); return true; }
+    } catch (e) { console.warn('send', e); }
+    return false;
   }
 
   // the buttons stay put unless the list itself changes (a click should not land on a button that was just replaced)
@@ -180,7 +194,8 @@
       if ($('state').textContent !== (m.text || '')) $('state').textContent = m.text || '';
       showActions(m.actions);
     }
-    else if (m.t === 'say') { log('host', m.from || hostName, m.text); }
+    else if (m.t === 'say') { log('host', m.from || hostName, m.text); if (m.n) send({ t: 'ack', n: m.n }); }
+    else if (m.t === 'ack') { var w = waiting[m.n]; if (w) { clearTimeout(w.timer); delete waiting[m.n]; mark(w.p, '✓', 'ok'); } }
     else if (m.t === 'event') { log('', '', '（' + m.text + '）'); }
     else if (m.t === 'bye') { gone(); }
     else if (m.t === 'full') { status('房間裡已經有人了。', 'bad'); }
@@ -264,7 +279,11 @@
 
   function say() {
     var t = $('say').value.trim(); if (!t) return;
-    send({ t: 'say', text: t }); log('me', $('name').value.trim() || '我', t); $('say').value = '';
+    var n = ++sayN, p = log('me', $('name').value.trim() || '我', t);
+    $('say').value = '';
+    if (!send({ t: 'say', text: t, n: n })) { mark(p, '✗ 沒送出（連線斷了）', 'bad'); return; }
+    mark(p, '…');
+    waiting[n] = { p: p, timer: setTimeout(function () { delete waiting[n]; mark(p, '✗ 遊戲那邊沒有回應（可能沒收到）', 'bad'); }, 8000) };
   }
 
   $('go').onclick = join;
